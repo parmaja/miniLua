@@ -46,7 +46,7 @@ type
     function __getter(L: PLua_State): integer; cdecl;
   public
     //Name: string;
-    procedure Register; virtual;
+    procedure Register(L: PLua_State); virtual;
     constructor Create;
   published
   end;
@@ -58,7 +58,7 @@ type
     procedure SetStatus(AStatus: TLuaStatus);
   public
     State: Plua_State;
-    procedure Init(SafeMode: Boolean = True; HookCount: Integer = 1000);
+    procedure Init(SafeMode: Boolean = True; HookCount: Integer = 100);
     procedure Close;
     procedure SetReady;
     procedure SetTerminated;
@@ -85,6 +85,13 @@ type
     property ArgsCount: Integer read GetArgsCount;
 
     function FunctionExists(const FunctionName: string): Boolean;
+
+    //Call the global function AName. The AArgs arguments must already be on the
+    //top of the stack; they are consumed either way. An absent or non-function
+    //global is ignored (the arguments are dropped) and counts as a successful
+    //no-op. When the call raises, Output gets the error message and the result
+    //is False. Used for the engine's main-thread update()/draw() callbacks.
+    function CallGlobal(const Name: string; AArgs: Integer; out Output: string): Boolean;
 
     procedure RegisterGlobal(const Name: string; LuaFunction: TLuaFunction); overload;
     procedure RegisterGlobal(const Name: string; Method: TLuaMethod); overload;
@@ -143,6 +150,8 @@ type
     function IsString(Index: Integer): Boolean;
     function IsTable(Index: Integer): Boolean;
 
+    function GetType(Index: Integer): Integer;
+
     procedure PushBoolean(Value: Boolean);
     procedure PushInteger(Value: lua_Integer);
     procedure PushNumber(Value: Double);
@@ -170,10 +179,10 @@ type
     procedure RegisterTable(Table: string);
     //Run
     function LoadString(const Script: string): Integer;
-
     function Run(Ref: Integer; out Output: string): Boolean; overload;
 
     function RunString(Script: string; out Output: string): Boolean;
+    function RunFile(FileName: string; out Output: string): Boolean;
 
   end;
 
@@ -357,9 +366,11 @@ var
   AExtraSpace: TLuaExtraSpace;
 begin
   AExtraSpace := LuaStatusPointer(L);
-  if (AExtraSpace <> nil) and
-     (TInterlocked.Add(Integer(AExtraSpace.Status), 0) = Ord(luaTerminated)) then
-    luaL_error(L, PUTF8Char('Terminated by user!'));
+  if (AExtraSpace <> nil) then
+  begin
+    if (TInterlocked.Add(Integer(AExtraSpace.Status), 0) = Ord(luaTerminated)) then
+      luaL_error(L, PUTF8Char('Terminated by user!'));
+  end;
 end;
 
 { TLuaObject }
@@ -431,7 +442,7 @@ begin
 
 end;
 
-procedure TLuaObject.Register;
+procedure TLuaObject.Register(L: PLua_State);
 begin
 end;
 
@@ -697,6 +708,11 @@ begin
   Result := lua_istable(@Self, Index);
 end;
 
+function TLuaHelper.GetType(Index: Integer): Integer;
+begin
+  Result := lua_type(@Self, Index);
+end;
+
 procedure TLuaHelper.PushBoolean(Value: Boolean);
 begin
   lua_pushboolean(@Self, Value);
@@ -813,7 +829,7 @@ begin
     Output := ''
   else
   begin
-    if lua_isstring(@Self, -1) then
+    if IsString(-1) then
       //lua_tostring returns the PChar straight from Lua, so it is already UTF-8
       Output := string(UTF8String(lua_tostring(@Self, -1)))
     else
@@ -833,11 +849,46 @@ begin
     Result := False;
 end;
 
+function TLuaHelper.RunFile(FileName: string; out Output: string): Boolean;
+begin
+  Result := False;
+  if FileName = '' then
+    Exit;
+  Result := luaL_dofile(@Self, PUTF8Char(UTF8String(FileName))) =  LUA_OK;
+  if Result then
+    Output := ''
+  else
+  begin
+    Output := ToString(-1);
+    Pop(1);
+  end;
+end;
+
 function TLuaHelper.FunctionExists(const FunctionName: string): Boolean;
 begin
   lua_getglobal(@Self, PUTF8Char(UTF8String(FunctionName)));
   Result := lua_isfunction(@Self, -1);
   lua_pop(@Self, 1);
+end;
+
+function TLuaHelper.CallGlobal(const Name: string; AArgs: Integer; out Output: string): Boolean;
+begin
+  Output := '';
+  lua_getglobal(@Self, PUTF8Char(UTF8String(Name))); //[args..., func]
+  if not lua_isfunction(@Self, -1) then
+  begin
+    lua_pop(@Self, 1 + AArgs); //discard the non-function and the caller args
+    Exit(True); //absent handler: nothing to call, not an error
+  end;
+  if AArgs > 0 then
+    lua_insert(@Self, -(AArgs + 1)); //[func, args...]
+  if lua_pcall(@Self, AArgs, 0, 0) <> LUA_OK then
+  begin
+    Output := ToString(-1);
+    Pop(1);
+    Exit(False);
+  end;
+  Result := True;
 end;
 
 procedure TLuaHelper.BeginTable;
