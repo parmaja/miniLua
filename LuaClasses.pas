@@ -528,11 +528,15 @@ begin
     lua_setglobal(State, PUTF8Char('loadfile'));
     lua_pushnil(State);
     lua_setglobal(State, PUTF8Char('require'));
-    //lua_pushnil(State);
-    //lua_setglobal(State, PUTF8Char('package'));
-    //lua_pushnil(State);
-    //debug goes too, since it reaches the registry and the call stack.
-    //lua_setglobal(State, PUTF8Char('debug'));
+    //package and debug go too: package.loadlib can still pull in a native
+    //module and debug reaches the registry and the call stack, which would
+    //walk straight around every guard above. require does not need either --
+    //TLuaScript.Require_func keeps its cache in the registry, not in
+    //package.loaded.
+    lua_pushnil(State);
+    lua_setglobal(State, PUTF8Char('package'));
+    lua_pushnil(State);
+    lua_setglobal(State, PUTF8Char('debug'));
   end;
   SetReady;
   if HookCount > 0 then
