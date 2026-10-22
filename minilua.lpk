@@ -8,10 +8,12 @@
       <Version Value="11"/>
       <PathDelim Value="\"/>
       <SearchPaths>
-        <UnitOutputDirectory Value="lib\$(TargetCPU)-$(TargetOS)\"/>
+        <UnitOutputDirectory Value="units/$(TargetCPU)-$(TargetOS)"/>
       </SearchPaths>
     </CompilerOptions>
     <Description Value="miniLua - Lua 5.5 for Pascal (FPC/Delphi)"/>
+    <License Value="MIT"/>
+    <Version Major="1" Release="0"/>
     <Files>
       <Item>
         <Filename Value="LuaAPI.pas"/>
@@ -24,7 +26,12 @@
     </Files>
     <RequiredPkgs>
       <Item>
-        <PackageName Value="FCL"/>
+        <PackageName Value="fcl-base"/>
+        <DependencyType Value="FPMake"/>
+      </Item>
+      <Item>
+        <PackageName Value="rtl-objpas"/>
+        <DependencyType Value="FPMake"/>
       </Item>
     </RequiredPkgs>
     <UsageOptions>

@@ -178,7 +178,9 @@ end;
 - `minilua.pas` - Package unit (for package compilation)
 - `minilua.lpk` - Lazarus package file
 - `minilua.dpk` / `minilua.dproj` - Delphi package files
+- `minilua.res` - Delphi package resource (required by `minilua.dpk`)
 - `lib/` - Lua library files
+- `units/` - Lazarus package build output
 - `demos/` - Demo applications for Delphi and Lazarus
 
 ## Requirements
