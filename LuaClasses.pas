@@ -140,7 +140,8 @@ type
 
     function ToBoolean(Index: Integer): Boolean;
 
-    function ToInteger(Index: Integer): lua_Integer; overload;
+    function ToInteger(Index: Integer): Integer; overload;
+    function ToInt64(Index: Integer): Int64; overload;
     function ToInteger(Index: Integer; const Name: string): Integer; overload;
     function PopInteger: Integer; overload;
 
@@ -660,9 +661,14 @@ begin
   Result := string(UTF8String(lua_tostring(@Self, Index)));
 end;
 
-function TLuaHelper.ToInteger(Index: Integer): lua_Integer;
+function TLuaHelper.ToInteger(Index: Integer): Integer;
 begin
-  Result := lua_tointeger(@Self, Index);
+  Result := Integer(lua_tointeger(@Self, Index));
+end;
+
+function TLuaHelper.ToInt64(Index: Integer): Int64;
+begin
+  Result := Int64(lua_tointeger(@Self, Index));
 end;
 
 function TLuaHelper.ToNumber(Index: Integer): Double;
@@ -843,14 +849,26 @@ begin
 end;
 
 function TLuaHelper.RunString(Script: string; out Output: string): Boolean;
-var
-  Ref: Integer;
 begin
-  Ref := LoadString(Script);
-  if Ref <> LUA_NOREF then
-    Result := Run(Ref, Output)
-  else
-    Result := False;
+  Output := '';
+  if luaL_loadstring(@Self, PUTF8Char(UTF8String(Script))) <> LUA_OK then
+  begin
+    if IsString(-1) then
+      Output := string(UTF8String(lua_tostring(@Self, -1)))
+    else
+      Output := '(syntax error)';
+    lua_pop(@Self, 1);
+    Exit(False);
+  end;
+  Result := lua_pcall(@Self, 0, LUA_MULTRET, 0) = LUA_OK;
+  if not Result then
+  begin
+    if IsString(-1) then
+      Output := string(UTF8String(lua_tostring(@Self, -1)))
+    else
+      Output := '(unknown error)';
+    lua_pop(@Self, 1);
+  end;
 end;
 
 function TLuaHelper.RunFile(FileName: string; out Output: string): Boolean;
