@@ -849,9 +849,16 @@ begin
 end;
 
 function TLuaHelper.RunString(Script: string; out Output: string): Boolean;
+var
+  S: UTF8String;
+  Msg: string;
 begin
   Output := '';
-  if luaL_loadstring(@Self, PUTF8Char(UTF8String(Script))) <> LUA_OK then
+  S := UTF8String(Script);
+  //A fixed chunk name keeps errors as "@tyro_script:LINE: message". The old
+  //luaL_loadstring used the whole source as the chunk name, so a string like
+  //":12:" inside the script could fool the engine's line-number parser.
+  if luaL_loadbuffer(@Self, PUTF8Char(S), Length(S), '@tyro_script') <> LUA_OK then
   begin
     if IsString(-1) then
       Output := string(UTF8String(lua_tostring(@Self, -1)))
@@ -864,9 +871,17 @@ begin
   if not Result then
   begin
     if IsString(-1) then
+      Msg := string(UTF8String(lua_tostring(@Self, -1)))
+    else
+      Msg := '(unknown error)';
+    lua_pop(@Self, 1);
+    //A stack trace answers "who called this?" for errors raised inside
+    //timers, tweens and event handlers, where the raw message has no clue.
+    luaL_traceback(@Self, @Self, PUTF8Char(UTF8String(Msg)), 0);
+    if IsString(-1) then
       Output := string(UTF8String(lua_tostring(@Self, -1)))
     else
-      Output := '(unknown error)';
+      Output := Msg;
     lua_pop(@Self, 1);
   end;
 end;
