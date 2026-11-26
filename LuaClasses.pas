@@ -656,9 +656,19 @@ begin
 end;
 
 function TLuaHelper.ToString(Index: Integer): string;
+var
+  Len: size_t;
+  P: PUTF8Char;
 begin
-  //lua_tostring returns the PChar straight from Lua, so it is already UTF-8
-  Result := string(UTF8String(lua_tostring(@Self, Index)));
+  //lua_tostring's PChar stops at the first NUL, which silently truncated
+  //binary strings (WAV headers built with string.char). Ask Lua for the
+  //length and copy the bytes verbatim - UTF-8 text is byte-identical, and
+  //embedded NULs now survive the trip into a Pascal AnsiString.
+  P := lua_tolstring(@Self, Index, @Len);
+  if P = nil then
+    Result := ''
+  else
+    SetString(Result, PAnsiChar(P), Integer(Len));
 end;
 
 function TLuaHelper.ToInteger(Index: Integer): Integer;
