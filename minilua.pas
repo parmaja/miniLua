@@ -8,7 +8,7 @@ unit miniLua;
 interface
 
 uses
-  LuaAPI, LuaClasses;
+  LuaAPI, LuaClasses, LuaDebugger;
 
 implementation
 

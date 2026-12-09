@@ -32,6 +32,7 @@ requires
 
 contains
   LuaAPI in 'LuaAPI.pas',
-  LuaClasses in 'LuaClasses.pas';
+  LuaClasses in 'LuaClasses.pas',
+  LuaDebugger in 'LuaDebugger.pas';
 
 end.
