@@ -74,6 +74,17 @@ type
   TLuaMethod = function(L: Plua_State): integer of object cdecl;
   TLuaFunction = lua_CFunction;
 
+  { TLuaChunk }
+
+  { A chunk compiled and kept in the registry. Ref is LUA_NOREF when the
+    compilation failed, and Error then holds the syntax message. Pass it to
+    TLuaHelper.UnloadString to release the registry slot. }
+  TLuaChunk = record
+    Ref: Integer;
+    Error: string;
+    function Ok: Boolean;
+  end;
+
   { TLuaHelper }
 
   { Every string in TLuaHelper is declared as plain `string` so the same code
@@ -248,10 +259,12 @@ type
     function LoadBuffer(const Script, ChunkName: string; out Error: string): Boolean;
     //Compile FileName and leave the function on the stack.
     function LoadFile(const FileName: string; out Error: string): Boolean;
-    //Compile Script and return its registry reference, or LUA_NOREF on failure.
-    function LoadString(const Script: string): Integer; overload;
-    function LoadString(const Script: string; out Error: string): Integer; overload;
-    function LoadString(const Script, ChunkName: string; out Error: string): Integer; overload;
+    //Compile Script and return it as a TLuaChunk holding its registry
+    //reference. On failure Ref is LUA_NOREF and Error has the syntax message.
+    function LoadString(const Script: string): TLuaChunk; overload;
+    function LoadString(const Script, ChunkName: string): TLuaChunk; overload;
+    //Release the registry reference held by a loaded chunk.
+    procedure UnloadString(var AChunk: TLuaChunk);
     function Run(Ref: Integer; out Output: string): Boolean; overload;
 
     function RunString(Script: string; out Output: string): Boolean;
@@ -1188,24 +1201,38 @@ begin
   end;
 end;
 
-function TLuaHelper.LoadString(const Script: string): Integer;  // returns registry ref
+function TLuaChunk.Ok: Boolean;
+begin
+  Result := Ref <> LUA_NOREF;
+end;
+
+function TLuaHelper.LoadString(const Script: string): TLuaChunk;
+begin
+  Result := LoadString(Script, '@tyro_script');
+end;
+
+function TLuaHelper.LoadString(const Script, ChunkName: string): TLuaChunk;
 var
-  Error: string;
+  Msg: string;
 begin
-  Result := LoadString(Script, '@tyro_script', Error);
-end;
-
-function TLuaHelper.LoadString(const Script: string; out Error: string): Integer;
-begin
-  Result := LoadString(Script, '@tyro_script', Error);
-end;
-
-function TLuaHelper.LoadString(const Script, ChunkName: string; out Error: string): Integer;
-begin
-  if LoadBuffer(Script, ChunkName, Error) then
-    Result := Ref
+  if LoadBuffer(Script, ChunkName, Msg) then
+  begin
+    Result.Ref := Ref;
+    Result.Error := '';
+  end
   else
-    Result := LUA_NOREF;
+  begin
+    Result.Ref := LUA_NOREF;
+    Result.Error := Msg;
+  end;
+end;
+
+procedure TLuaHelper.UnloadString(var AChunk: TLuaChunk);
+begin
+  if AChunk.Ref <> LUA_NOREF then
+    Unref(AChunk.Ref);
+  AChunk.Ref := LUA_NOREF;
+  AChunk.Error := '';
 end;
 
 function TLuaHelper.Run(Ref: Integer; out Output: string): Boolean;
