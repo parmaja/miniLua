@@ -26,9 +26,12 @@ uses
 
 type
   { Re-exported Lua types so callers can use LuaClasses without depending on LuaAPI directly }
-  //Plua_State = LuaAPI.Plua_State;
+  Plua_State = LuaAPI.Plua_State;
   lua_CFunction = LuaAPI.lua_CFunction;
   lua_Debug = LuaAPI.lua_Debug;
+  Plua_Debug = LuaAPI.Plua_Debug;
+  lua_Hook = LuaAPI.lua_Hook;
+  lua_Integer = LuaAPI.lua_Integer;
 
   TLuaStatus = (luaNone, luaReady, luaRunning, luaTerminated);
 
@@ -163,12 +166,73 @@ type
 
     procedure Pop(Count: Integer = 1);
 
+    //Low-level stack helpers; they mirror the Lua API so callers do not need
+    //to include LuaAPI directly.
+    function StackCount: Integer;
+    procedure SetTop(Index: Integer);
+    procedure Insert(Index: Integer);
+    procedure Replace(Index: Integer);
+    function AbsIndex(Index: Integer): Integer;
+    procedure PushGlobalTable;
+    procedure PushLString(const Value: string);
+    procedure PushLStringData(Data: Pointer; Len: Integer);
+    function ToPointer(Index: Integer): Pointer;
+    function RawLength(Index: Integer): Integer;
+    function TypeName(Index: Integer): string;
+    function TypeNameOfType(AType: Integer): string;
+    procedure CreateTable(Narr, Nrec: Integer);
+
+    //Tables and globals
+    function GetGlobal(const Name: string): Integer;
+    procedure SetGlobal(const Name: string);
+    function GetTable(Index: Integer): Integer;
+    procedure SetTable(Index: Integer);
+    function GetMetaTable(Index: Integer): Integer;
+    function RawGet(Index: Integer): Integer;
+    procedure RawSet(Index: Integer);
+    function RawGetI(Index, N: Integer): Integer;
+    procedure RawSetI(Index, N: Integer);
+    function RawGetP(Index: Integer; P: Pointer): Integer;
+    procedure RawSetP(Index: Integer; P: Pointer);
+    function RawEqual(Index1, Index2: Integer): Boolean;
+    function Next(Index: Integer): Integer;
+
+    //Protected calls and errors
+    function PCall(NArgs, NResults, ErrFunc: Integer): Integer;
+    function Error(const Msg: string): Integer;
+    procedure Traceback(const Msg: string; Level: Integer = 0);
+
+    //Type checks
+    function IsFunction(Index: Integer): Boolean;
+    function IsBoolean(Index: Integer): Boolean;
+    function IsNoneOrNil(Index: Integer): Boolean;
+
+    //Registry references
+    function Ref: Integer;
+    procedure Unref(Aref: Integer);
+    function GetRegistry(const Name: string): Integer;
+    procedure SetRegistry(const Name: string);
+    function GetRegistryRef(Aref: Integer): Integer;
+    procedure SetRegistryRef(Aref: Integer);
+    function GetRegistryPointer(P: Pointer): Integer;
+    procedure SetRegistryPointer(P: Pointer);
+
+    //Debug hooks
+    procedure SetHook(AFunc: lua_Hook; AMask, ACount: Integer);
+    function GetHook: lua_Hook;
+    function GetHookMask: Integer;
+    function GetHookCount: Integer;
+
+    //Convert any value to its string representation, pushing and popping the
+    //temporary copy Lua makes (the old luaL_tolstring + lua_pop pair).
+    function ToStringOf(Index: Integer): string;
+
     procedure NewTable;
     procedure BeginTable;
     procedure SetMetaTable(Index: Integer);
     procedure EndTableGlobal(Table: string; AObject: TLuaObject = nil);
 
-    procedure GetField(Index: Integer; const Name: string);
+    function GetField(Index: Integer; const Name: string): Integer;
     procedure SetField(Index: Integer; const Name: string);
 
 
@@ -179,13 +243,41 @@ type
 
     procedure RegisterTable(Table: string);
     //Run
-    function LoadString(const Script: string): Integer;
+    //Compile Script and leave the function on the stack. On failure Error gets
+    //the syntax message and the stack is balanced again.
+    function LoadBuffer(const Script, ChunkName: string; out Error: string): Boolean;
+    //Compile FileName and leave the function on the stack.
+    function LoadFile(const FileName: string; out Error: string): Boolean;
+    //Compile Script and return its registry reference, or LUA_NOREF on failure.
+    function LoadString(const Script: string): Integer; overload;
+    function LoadString(const Script: string; out Error: string): Integer; overload;
+    function LoadString(const Script, ChunkName: string; out Error: string): Integer; overload;
     function Run(Ref: Integer; out Output: string): Boolean; overload;
 
     function RunString(Script: string; out Output: string): Boolean;
     function RunFile(FileName: string; out Output: string): Boolean;
 
   end;
+
+const
+  { Re-exported constants; callers no longer need LuaAPI in their uses clause. }
+  LUA_REGISTRYINDEX = LuaAPI.LUA_REGISTRYINDEX;
+  LUA_RIDX_GLOBALS = LuaAPI.LUA_RIDX_GLOBALS;
+  LUA_NOREF = LuaAPI.LUA_NOREF;
+  LUA_REFNIL = LuaAPI.LUA_REFNIL;
+  LUA_OK = LuaAPI.LUA_OK;
+  LUA_MULTRET = LuaAPI.LUA_MULTRET;
+  LUA_MASKCOUNT = LuaAPI.LUA_MASKCOUNT;
+  LUA_TNONE = LuaAPI.LUA_TNONE;
+  LUA_TNIL = LuaAPI.LUA_TNIL;
+  LUA_TBOOLEAN = LuaAPI.LUA_TBOOLEAN;
+  LUA_TLIGHTUSERDATA = LuaAPI.LUA_TLIGHTUSERDATA;
+  LUA_TNUMBER = LuaAPI.LUA_TNUMBER;
+  LUA_TSTRING = LuaAPI.LUA_TSTRING;
+  LUA_TTABLE = LuaAPI.LUA_TTABLE;
+  LUA_TFUNCTION = LuaAPI.LUA_TFUNCTION;
+  LUA_TUSERDATA = LuaAPI.LUA_TUSERDATA;
+  LUA_TTHREAD = LuaAPI.LUA_TTHREAD;
 
 implementation
 
@@ -780,14 +872,249 @@ begin
   Pop(1);
 end;
 
+function TLuaHelper.StackCount: Integer;
+begin
+  Result := lua_gettop(@Self);
+end;
+
+procedure TLuaHelper.SetTop(Index: Integer);
+begin
+  lua_settop(@Self, Index);
+end;
+
+procedure TLuaHelper.Insert(Index: Integer);
+begin
+  lua_insert(@Self, Index);
+end;
+
+procedure TLuaHelper.Replace(Index: Integer);
+begin
+  lua_replace(@Self, Index);
+end;
+
+function TLuaHelper.AbsIndex(Index: Integer): Integer;
+begin
+  Result := lua_absindex(@Self, Index);
+end;
+
+procedure TLuaHelper.PushGlobalTable;
+begin
+  lua_pushglobaltable(@Self);
+end;
+
+procedure TLuaHelper.PushLString(const Value: string);
+var
+  S: UTF8String;
+begin
+  S := UTF8String(Value);
+  lua_pushlstring(@Self, PUTF8Char(S), Length(S));
+end;
+
+procedure TLuaHelper.PushLStringData(Data: Pointer; Len: Integer);
+begin
+  if (Data = nil) or (Len <= 0) then
+    lua_pushstring(@Self, '')
+  else
+    lua_pushlstring(@Self, PUTF8Char(Data), Len);
+end;
+
+function TLuaHelper.ToPointer(Index: Integer): Pointer;
+begin
+  Result := lua_topointer(@Self, Index);
+end;
+
+function TLuaHelper.RawLength(Index: Integer): Integer;
+begin
+  Result := Integer(lua_rawlen(@Self, Index));
+end;
+
+function TLuaHelper.TypeName(Index: Integer): string;
+begin
+  Result := string(UTF8String(lua_typename(@Self, GetType(Index))));
+end;
+
+function TLuaHelper.TypeNameOfType(AType: Integer): string;
+begin
+  Result := string(UTF8String(lua_typename(@Self, AType)));
+end;
+
+procedure TLuaHelper.CreateTable(Narr, Nrec: Integer);
+begin
+  lua_createtable(@Self, Narr, Nrec);
+end;
+
+function TLuaHelper.GetGlobal(const Name: string): Integer;
+begin
+  Result := lua_getglobal(@Self, PUTF8Char(UTF8String(Name)));
+end;
+
+procedure TLuaHelper.SetGlobal(const Name: string);
+begin
+  lua_setglobal(@Self, PUTF8Char(UTF8String(Name)));
+end;
+
+function TLuaHelper.GetTable(Index: Integer): Integer;
+begin
+  Result := lua_gettable(@Self, Index);
+end;
+
+procedure TLuaHelper.SetTable(Index: Integer);
+begin
+  lua_settable(@Self, Index);
+end;
+
+function TLuaHelper.GetMetaTable(Index: Integer): Integer;
+begin
+  Result := lua_getmetatable(@Self, Index);
+end;
+
+function TLuaHelper.RawGet(Index: Integer): Integer;
+begin
+  Result := lua_rawget(@Self, Index);
+end;
+
+procedure TLuaHelper.RawSet(Index: Integer);
+begin
+  lua_rawset(@Self, Index);
+end;
+
+function TLuaHelper.RawGetI(Index, N: Integer): Integer;
+begin
+  Result := lua_rawgeti(@Self, Index, N);
+end;
+
+procedure TLuaHelper.RawSetI(Index, N: Integer);
+begin
+  lua_rawseti(@Self, Index, N);
+end;
+
+function TLuaHelper.RawGetP(Index: Integer; P: Pointer): Integer;
+begin
+  Result := lua_rawgetp(@Self, Index, P);
+end;
+
+procedure TLuaHelper.RawSetP(Index: Integer; P: Pointer);
+begin
+  lua_rawsetp(@Self, Index, P);
+end;
+
+function TLuaHelper.RawEqual(Index1, Index2: Integer): Boolean;
+begin
+  Result := lua_rawequal(@Self, Index1, Index2);
+end;
+
+function TLuaHelper.Next(Index: Integer): Integer;
+begin
+  Result := lua_next(@Self, Index);
+end;
+
+function TLuaHelper.PCall(NArgs, NResults, ErrFunc: Integer): Integer;
+begin
+  Result := lua_pcall(@Self, NArgs, NResults, ErrFunc);
+end;
+
+function TLuaHelper.Error(const Msg: string): Integer;
+begin
+  Result := luaL_error(@Self, PUTF8Char(UTF8String(Msg)));
+end;
+
+procedure TLuaHelper.Traceback(const Msg: string; Level: Integer);
+begin
+  luaL_traceback(@Self, @Self, PUTF8Char(UTF8String(Msg)), Level);
+end;
+
+function TLuaHelper.IsFunction(Index: Integer): Boolean;
+begin
+  Result := lua_isfunction(@Self, Index);
+end;
+
+function TLuaHelper.IsBoolean(Index: Integer): Boolean;
+begin
+  Result := lua_isboolean(@Self, Index);
+end;
+
+function TLuaHelper.IsNoneOrNil(Index: Integer): Boolean;
+begin
+  Result := lua_isnoneornil(@Self, Index);
+end;
+
+function TLuaHelper.Ref: Integer;
+begin
+  Result := luaL_ref(@Self, LUA_REGISTRYINDEX);
+end;
+
+procedure TLuaHelper.Unref(Aref: Integer);
+begin
+  luaL_unref(@Self, LUA_REGISTRYINDEX, Aref);
+end;
+
+function TLuaHelper.GetRegistry(const Name: string): Integer;
+begin
+  Result := lua_getfield(@Self, LUA_REGISTRYINDEX, PUTF8Char(UTF8String(Name)));
+end;
+
+procedure TLuaHelper.SetRegistry(const Name: string);
+begin
+  lua_setfield(@Self, LUA_REGISTRYINDEX, PUTF8Char(UTF8String(Name)));
+end;
+
+function TLuaHelper.GetRegistryRef(Aref: Integer): Integer;
+begin
+  Result := lua_rawgeti(@Self, LUA_REGISTRYINDEX, Aref);
+end;
+
+procedure TLuaHelper.SetRegistryRef(Aref: Integer);
+begin
+  lua_rawseti(@Self, LUA_REGISTRYINDEX, Aref);
+end;
+
+function TLuaHelper.GetRegistryPointer(P: Pointer): Integer;
+begin
+  Result := lua_rawgetp(@Self, LUA_REGISTRYINDEX, P);
+end;
+
+procedure TLuaHelper.SetRegistryPointer(P: Pointer);
+begin
+  lua_rawsetp(@Self, LUA_REGISTRYINDEX, P);
+end;
+
+procedure TLuaHelper.SetHook(AFunc: lua_Hook; AMask, ACount: Integer);
+begin
+  lua_sethook(@Self, AFunc, AMask, ACount);
+end;
+
+function TLuaHelper.GetHook: lua_Hook;
+begin
+  Result := lua_gethook(@Self);
+end;
+
+function TLuaHelper.GetHookMask: Integer;
+begin
+  Result := lua_gethookmask(@Self);
+end;
+
+function TLuaHelper.GetHookCount: Integer;
+begin
+  Result := lua_gethookcount(@Self);
+end;
+
+function TLuaHelper.ToStringOf(Index: Integer): string;
+var
+  P: PUTF8Char;
+begin
+  P := luaL_tolstring(@Self, Index, nil);
+  Result := string(UTF8String(P));
+  Pop(1); //luaL_tolstring pushes its conversion onto the stack
+end;
+
 procedure TLuaHelper.NewTable;
 begin
   lua_newtable(@Self);
 end;
 
-procedure TLuaHelper.GetField(Index: Integer; const Name: string);
+function TLuaHelper.GetField(Index: Integer; const Name: string): Integer;
 begin
-  lua_getfield(@Self, Index, PUTF8Char(UTF8String(Name)));
+  Result := lua_getfield(@Self, Index, PUTF8Char(UTF8String(Name)));
 end;
 
 procedure TLuaHelper.SetField(Index: Integer; const Name: string);
@@ -830,78 +1157,115 @@ begin
   lua_register_table(@Self, Table);
 end;
 
-function TLuaHelper.LoadString(const Script: string): Integer;  // returns registry ref
+function TLuaHelper.LoadBuffer(const Script, ChunkName: string; out Error: string): Boolean;
+var
+  S: UTF8String;
 begin
-  if luaL_loadstring(@Self, PUTF8Char(UTF8String(Script))) <> LUA_OK then
+  Error := '';
+  S := UTF8String(Script);
+  Result := luaL_loadbuffer(@Self, PUTF8Char(S), Length(S), PUTF8Char(UTF8String(ChunkName))) = LUA_OK;
+  if not Result then
   begin
-    lua_pop(@Self, 1);
-    Result := LUA_NOREF;
-  end
+    if IsString(-1) then
+      Error := ToString(-1)
+    else
+      Error := '(syntax error)';
+    Pop(1);
+  end;
+end;
+
+function TLuaHelper.LoadFile(const FileName: string; out Error: string): Boolean;
+begin
+  Error := '';
+  Result := luaL_loadfile(@Self, PUTF8Char(UTF8String(FileName))) = LUA_OK;
+  if not Result then
+  begin
+    if IsString(-1) then
+      Error := ToString(-1)
+    else
+      Error := '(syntax error)';
+    Pop(1);
+  end;
+end;
+
+function TLuaHelper.LoadString(const Script: string): Integer;  // returns registry ref
+var
+  Error: string;
+begin
+  Result := LoadString(Script, '@tyro_script', Error);
+end;
+
+function TLuaHelper.LoadString(const Script: string; out Error: string): Integer;
+begin
+  Result := LoadString(Script, '@tyro_script', Error);
+end;
+
+function TLuaHelper.LoadString(const Script, ChunkName: string; out Error: string): Integer;
+begin
+  if LoadBuffer(Script, ChunkName, Error) then
+    Result := Ref
   else
-    Result := luaL_ref(@Self, LUA_REGISTRYINDEX);
+    Result := LUA_NOREF;
 end;
 
 function TLuaHelper.Run(Ref: Integer; out Output: string): Boolean;
 begin
-  lua_rawgeti(@Self, LUA_REGISTRYINDEX, Ref);  // push compiled chunk
-  Result := lua_pcall(@Self, 0, LUA_MULTRET, 0) = LUA_OK;
+  GetRegistryRef(Ref); // push compiled chunk
+  Result := PCall(0, LUA_MULTRET, 0) = LUA_OK;
   if Result then
     Output := ''
   else
   begin
     if IsString(-1) then
-      //lua_tostring returns the PChar straight from Lua, so it is already UTF-8
-      Output := string(UTF8String(lua_tostring(@Self, -1)))
+      Output := ToString(-1)
     else
       Output := '(unknown error)';
-    lua_pop(@Self, 1);
+    Pop(1);
   end;
 end;
 
 function TLuaHelper.RunString(Script: string; out Output: string): Boolean;
 var
-  S: UTF8String;
   Msg: string;
 begin
   Output := '';
-  S := UTF8String(Script);
   //A fixed chunk name keeps errors as "@tyro_script:LINE: message". The old
   //luaL_loadstring used the whole source as the chunk name, so a string like
   //":12:" inside the script could fool the engine's line-number parser.
-  if luaL_loadbuffer(@Self, PUTF8Char(S), Length(S), '@tyro_script') <> LUA_OK then
-  begin
-    if IsString(-1) then
-      Output := string(UTF8String(lua_tostring(@Self, -1)))
-    else
-      Output := '(syntax error)';
-    lua_pop(@Self, 1);
+  if not LoadBuffer(Script, '@tyro_script', Output) then
     Exit(False);
-  end;
-  Result := lua_pcall(@Self, 0, LUA_MULTRET, 0) = LUA_OK;
+  Result := PCall(0, LUA_MULTRET, 0) = LUA_OK;
   if not Result then
   begin
     if IsString(-1) then
-      Msg := string(UTF8String(lua_tostring(@Self, -1)))
+      Msg := ToString(-1)
     else
       Msg := '(unknown error)';
-    lua_pop(@Self, 1);
+    Pop(1);
     //A stack trace answers "who called this?" for errors raised inside
     //timers, tweens and event handlers, where the raw message has no clue.
-    luaL_traceback(@Self, @Self, PUTF8Char(UTF8String(Msg)), 0);
+    Traceback(Msg, 0);
     if IsString(-1) then
-      Output := string(UTF8String(lua_tostring(@Self, -1)))
+      Output := ToString(-1)
     else
       Output := Msg;
-    lua_pop(@Self, 1);
+    Pop(1);
   end;
 end;
 
 function TLuaHelper.RunFile(FileName: string; out Output: string): Boolean;
+var
+  Error: string;
 begin
   Result := False;
   if FileName = '' then
     Exit;
-  Result := luaL_dofile(@Self, PUTF8Char(UTF8String(FileName))) =  LUA_OK;
+  if not LoadFile(FileName, Error) then
+  begin
+    Output := Error;
+    Exit;
+  end;
+  Result := PCall(0, LUA_MULTRET, 0) = LUA_OK;
   if Result then
     Output := ''
   else
@@ -913,9 +1277,9 @@ end;
 
 function TLuaHelper.FunctionExists(const FunctionName: string): Boolean;
 begin
-  lua_getglobal(@Self, PUTF8Char(UTF8String(FunctionName)));
-  Result := lua_isfunction(@Self, -1);
-  lua_pop(@Self, 1);
+  GetGlobal(FunctionName);
+  Result := IsFunction(-1);
+  Pop(1);
 end;
 
 function TLuaHelper.CallGlobal(const Name: string; AArgs: Integer; out Output: string): Boolean;
