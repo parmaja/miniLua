@@ -80,6 +80,7 @@ type
     compilation failed, and Error then holds the syntax message. Pass it to
     TLuaHelper.UnloadString to release the registry slot. }
   TLuaChunk = record
+    Name: string;
     Ref: Integer;
     Error: string;
     function Ok: Boolean;
@@ -94,9 +95,7 @@ type
     API and forcing every caller to convert by hand. }
   TLuaHelper = record helper for lua_State
   private
-    function GetArgsCount: Integer;
   public
-    property ArgsCount: Integer read GetArgsCount;
 
     function FunctionExists(const FunctionName: string): Boolean;
 
@@ -148,21 +147,28 @@ type
     //Low-level stack access used by the C callbacks; keeps the callers independent of LuaAPI
     function ToString(Index: Integer): string; overload;
     function ToString(Index: Integer; const Name: string): string; overload;
-    function PopString: string;
+    //Convert any value to its string representation, pushing and popping the
+    //temporary copy Lua makes (the old luaL_tolstring + lua_pop pair).
+    function ToStringOf(Index: Integer): string;
 
     function ToNumber(Index: Integer): Double;
-
     function ToBoolean(Index: Integer): Boolean;
-
     function ToInteger(Index: Integer): Integer; overload;
     function ToInt64(Index: Integer): Int64; overload;
     function ToInteger(Index: Integer; const Name: string): Integer; overload;
+    function ToPointer(Index: Integer): Pointer;
+
+    function PopString: string;
     function PopInteger: Integer; overload;
 
+    //Type checks
     function IsInteger(Index: Integer): Boolean;
     function IsNumber(Index: Integer): Boolean;
     function IsNil(Index: Integer): Boolean;
     function IsString(Index: Integer): Boolean;
+    function IsFunction(Index: Integer): Boolean;
+    function IsBoolean(Index: Integer): Boolean;
+    function IsNoneOrNil(Index: Integer): Boolean;
     function IsTable(Index: Integer): Boolean;
 
     function GetType(Index: Integer): Integer;
@@ -170,9 +176,10 @@ type
     procedure PushBoolean(Value: Boolean);
     procedure PushInteger(Value: lua_Integer);
     procedure PushNumber(Value: Double);
-    procedure PushString(const Value: string);
+    procedure PushAnsiString(const Value: AnsiString); overload;
+    procedure PushString(const Value: string); overload;
+    procedure PushStringData(Data: Pointer; Len: Integer);
     procedure PushNil;
-
     procedure PushValue(Index: Integer);
 
     procedure Pop(Count: Integer = 1);
@@ -180,14 +187,18 @@ type
     //Low-level stack helpers; they mirror the Lua API so callers do not need
     //to include LuaAPI directly.
     function StackCount: Integer;
+
+    {* SetTop
+    • Shrinking the stack: If index is smaller than the current stack top, elements above index are discarded.
+    • Growing the stack: If index is larger than the current stack top, new slots are pushed and filled with nil.
+    • Emptying the stack: Calling lua_settop(L, 0) removes all elements from the stack.
+    • Negative indices: Negative values set the stack top relative to the current top. For example, lua_settop(L, -1) leaves the stack unchanged.
+    *}
     procedure SetTop(Index: Integer);
     procedure Insert(Index: Integer);
     procedure Replace(Index: Integer);
     function AbsIndex(Index: Integer): Integer;
     procedure PushGlobalTable;
-    procedure PushLString(const Value: string);
-    procedure PushLStringData(Data: Pointer; Len: Integer);
-    function ToPointer(Index: Integer): Pointer;
     function RawLength(Index: Integer): Integer;
     function TypeName(Index: Integer): string;
     function TypeNameOfType(AType: Integer): string;
@@ -208,19 +219,16 @@ type
     function RawEqual(Index1, Index2: Integer): Boolean;
     function Next(Index: Integer): Integer;
 
-    //Protected calls and errors
-    function PCall(NArgs, NResults, ErrFunc: Integer): Integer;
+    //Protected calls and errors (PCall)
+    function PCall(NArgs, NResults: Integer; ErrFunc: Integer = 0): Integer; overload;
+    function ProtectedCall(NArgs, NResults: Integer; ErrFunc: Integer = 0): Boolean;
     function Error(const Msg: string): Integer;
     procedure Traceback(const Msg: string; Level: Integer = 0);
-
-    //Type checks
-    function IsFunction(Index: Integer): Boolean;
-    function IsBoolean(Index: Integer): Boolean;
-    function IsNoneOrNil(Index: Integer): Boolean;
 
     //Registry references
     function Ref: Integer;
     procedure Unref(Aref: Integer);
+
     function GetRegistry(const Name: string): Integer;
     procedure SetRegistry(const Name: string);
     function GetRegistryRef(Aref: Integer): Integer;
@@ -234,10 +242,6 @@ type
     function GetHookMask: Integer;
     function GetHookCount: Integer;
 
-    //Convert any value to its string representation, pushing and popping the
-    //temporary copy Lua makes (the old luaL_tolstring + lua_pop pair).
-    function ToStringOf(Index: Integer): string;
-
     procedure NewTable;
     procedure BeginTable;
     procedure SetMetaTable(Index: Integer);
@@ -246,13 +250,13 @@ type
     function GetField(Index: Integer; const Name: string): Integer;
     procedure SetField(Index: Integer; const Name: string);
 
-
     procedure Remove(Index: Integer);
 
     function GetStack(Level: Integer; var AInfo: lua_Debug): Boolean;
     function GetInfo(const What: string; var AInfo: lua_Debug): Boolean;
 
     procedure RegisterTable(Table: string);
+
     //Run
     //Compile Script and leave the function on the stack. On failure Error gets
     //the syntax message and the stack is balanced again.
@@ -261,13 +265,16 @@ type
     function LoadFile(const FileName: string; out Error: string): Boolean;
     //Compile Script and return it as a TLuaChunk holding its registry
     //reference. On failure Ref is LUA_NOREF and Error has the syntax message.
-    function LoadString(const Script: string): TLuaChunk; overload;
     function LoadString(const Script, ChunkName: string): TLuaChunk; overload;
     //Release the registry reference held by a loaded chunk.
     procedure UnloadString(var AChunk: TLuaChunk);
+
+    //Same ProtectedCall but return boolean
+    function Run(NArgs, NResults: Integer): Boolean; overload;
+
     function Run(Ref: Integer; out Output: string): Boolean; overload;
 
-    function RunString(Script: string; out Output: string): Boolean;
+    function RunString(Script: string; ChunkName: string; out Output: string): Boolean;
     function RunFile(FileName: string; out Output: string): Boolean;
 
   end;
@@ -664,11 +671,6 @@ end;
 
 { TLuaHelper }
 
-function TLuaHelper.GetArgsCount: Integer;
-begin
-  Result := lua_gettop(@Self);
-end;
-
 procedure TLuaHelper.RegisterGlobal(const Name: string; Method: TLuaMethod);
 begin
   lua_register_global_method(@Self, Name, Method);
@@ -853,11 +855,6 @@ begin
   lua_pushnumber(@Self, Value);
 end;
 
-procedure TLuaHelper.PushString(const Value: string);
-begin
-  lua_pushstring(@Self, PUTF8Char(UTF8String(Value)));
-end;
-
 procedure TLuaHelper.PushNil;
 begin
   lua_pushnil(@Self);
@@ -915,15 +912,26 @@ begin
   lua_pushglobaltable(@Self);
 end;
 
-procedure TLuaHelper.PushLString(const Value: string);
+procedure TLuaHelper.PushAnsiString(const Value: AnsiString);
+begin
+  lua_pushlstring(@Self, PAnsiChar(Value), Length(Value));
+end;
+
+procedure TLuaHelper.PushString(const Value: string);
 var
   S: UTF8String;
 begin
-  S := UTF8String(Value);
-  lua_pushlstring(@Self, PUTF8Char(S), Length(S));
+  //lua_pushlstring dosn't take empty strings
+  if (Value = '') then
+    lua_pushstring(@Self, '')
+  else
+  begin
+    S := UTF8String(Value);
+    lua_pushlstring(@Self, PUTF8Char(S), Length(S));
+  end;
 end;
 
-procedure TLuaHelper.PushLStringData(Data: Pointer; Len: Integer);
+procedure TLuaHelper.PushStringData(Data: Pointer; Len: Integer);
 begin
   if (Data = nil) or (Len <= 0) then
     lua_pushstring(@Self, '')
@@ -1021,9 +1029,19 @@ begin
   Result := lua_next(@Self, Index);
 end;
 
-function TLuaHelper.PCall(NArgs, NResults, ErrFunc: Integer): Integer;
+function TLuaHelper.PCall(NArgs, NResults: Integer; ErrFunc: Integer): Integer;
 begin
   Result := lua_pcall(@Self, NArgs, NResults, ErrFunc);
+end;
+
+function TLuaHelper.ProtectedCall(NArgs, NResults: Integer; ErrFunc: Integer): Boolean;
+begin
+  Result := PCall(NArgs, NResults, ErrFunc) = LUA_OK;
+end;
+
+function TLuaHelper.Run(NArgs, NResults: Integer): Boolean;
+begin
+  Result := ProtectedCall(NArgs, NResults);
 end;
 
 function TLuaHelper.Error(const Msg: string): Integer;
@@ -1206,15 +1224,11 @@ begin
   Result := Ref <> LUA_NOREF;
 end;
 
-function TLuaHelper.LoadString(const Script: string): TLuaChunk;
-begin
-  Result := LoadString(Script, '@tyro_script');
-end;
-
 function TLuaHelper.LoadString(const Script, ChunkName: string): TLuaChunk;
 var
   Msg: string;
 begin
+  Result.Name := ChunkName;
   if LoadBuffer(Script, ChunkName, Msg) then
   begin
     Result.Ref := Ref;
@@ -1238,7 +1252,7 @@ end;
 function TLuaHelper.Run(Ref: Integer; out Output: string): Boolean;
 begin
   GetRegistryRef(Ref); // push compiled chunk
-  Result := PCall(0, LUA_MULTRET, 0) = LUA_OK;
+  Result := Run(0, LUA_MULTRET);
   if Result then
     Output := ''
   else
@@ -1251,7 +1265,7 @@ begin
   end;
 end;
 
-function TLuaHelper.RunString(Script: string; out Output: string): Boolean;
+function TLuaHelper.RunString(Script: string; ChunkName: string; out Output: string): Boolean;
 var
   Msg: string;
 begin
@@ -1259,9 +1273,9 @@ begin
   //A fixed chunk name keeps errors as "@tyro_script:LINE: message". The old
   //luaL_loadstring used the whole source as the chunk name, so a string like
   //":12:" inside the script could fool the engine's line-number parser.
-  if not LoadBuffer(Script, '@tyro_script', Output) then
+  if not LoadBuffer(Script, ChunkName, Output) then
     Exit(False);
-  Result := PCall(0, LUA_MULTRET, 0) = LUA_OK;
+  Result := Run(0, LUA_MULTRET);
   if not Result then
   begin
     if IsString(-1) then
@@ -1292,7 +1306,7 @@ begin
     Output := Error;
     Exit;
   end;
-  Result := PCall(0, LUA_MULTRET, 0) = LUA_OK;
+  Result := Run(0, LUA_MULTRET);
   if Result then
     Output := ''
   else
