@@ -34,6 +34,7 @@ contains
   LuaAPI in 'LuaAPI.pas',
   LuaClasses in 'LuaClasses.pas',
   LuaDebugger in 'LuaDebugger.pas',
-  LuaDebuggerHook in 'LuaDebuggerHook.pas';
+  LuaDebuggerHook in 'LuaDebuggerHook.pas',
+  LuaDbgpVars in 'LuaDbgpVars.pas';
 
 end.

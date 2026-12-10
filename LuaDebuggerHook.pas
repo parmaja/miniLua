@@ -117,6 +117,8 @@ type
     FTerminated: Boolean;
     FPauseHandler: ILuaDbgpPauseHandler;
     FContext: Pointer;
+    FCurrentFrame: lua_Debug; { lua_Debug of the current stop, for vars/eval }
+    FHasFrame: Boolean;
     function MatchesBreakpoint(const ASource: string; ALine: Integer): Boolean;
     procedure Install;
     procedure Restore;
@@ -160,6 +162,11 @@ type
     { DBGp <stack> XML for the current position (Subtask 2 scope: one frame -
       the stop itself). Full multi-frame output arrives with Subtask 3/4. }
     function BuildStackXml: string;
+
+    { The lua_Debug of the current stop, valid only while a pause handler is
+      being served (HasFrame). Used by the vars/eval layer (LuaDbgpVars). }
+    property CurrentFrame: lua_Debug read FCurrentFrame;
+    property HasFrame: Boolean read FHasFrame;
   end;
 
 implementation
@@ -334,6 +341,11 @@ begin
 
   GetLocation(Info, Loc);
 
+  { Remember the resolved frame so the pause handler (and the vars/eval layer)
+    can inspect locals/upvalues/globals while we are stopped. }
+  FCurrentFrame := Info;
+  FHasFrame := True;
+
   case FStepKind of
     slkNone:
       if not MatchesBreakpoint(Loc.Source, Loc.Line) then
@@ -392,6 +404,8 @@ begin
         end;
     end;
   until Verdict <> ppResume;
+
+  FHasFrame := False; { the stop is over; the frame is no longer valid }
 
   if FStepKind <> slkNone then
     Exit; { a step is armed: the next matching line stops again }
@@ -533,6 +547,7 @@ begin
   FStepLine := -1;
   FTerminated := False;
   FContext := nil;
+  FHasFrame := False;
 end;
 
 destructor TLuaDbgpHook.Destroy;

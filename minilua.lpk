@@ -31,6 +31,10 @@
         <Filename Value="LuaDebuggerHook.pas"/>
         <UnitName Value="LuaDebuggerHook"/>
       </Item>
+      <Item>
+        <Filename Value="LuaDbgpVars.pas"/>
+        <UnitName Value="LuaDbgpVars"/>
+      </Item>
     </Files>
     <RequiredPkgs>
       <Item>
