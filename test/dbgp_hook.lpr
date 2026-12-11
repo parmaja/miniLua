@@ -240,20 +240,23 @@ begin
   Driver := TDriver.Create;
   try
     Driver.Hook.AddBreakpoint(ChunkName, 3);
+    { With a breakpoint armed the initial pause is a real stop (BreakOnFirstLine),
+      then the breakpoint itself stops again on line 3. }
+    Driver.Host.Expect(1, ppRun);
     Driver.Host.Expect(3, ppRun);
     Driver.Execute(
       'local a = 1' + #10 +
       'local b = 2' + #10 +
       'local c = a + b' + #10 +
       'return c', Error);
-    Check('script ran to completion', (Error = '') and (Driver.Host.StopCount = 1));
-    if Driver.Host.StopCount = 1 then
+    Check('script ran to completion', (Error = '') and (Driver.Host.StopCount = 2));
+    if Driver.Host.StopCount = 2 then
     begin
       Check('stopped in the expected chunk',
-        Driver.Host.Stops[0].Source = ChunkName);
-      Check('stopped at the breakpoint line (3)', Driver.Host.Stops[0].Line = 3);
+        Driver.Host.Stops[1].Source = ChunkName);
+      Check('stopped at the breakpoint line (3)', Driver.Host.Stops[1].Line = 3);
       Check('stopped on a Lua frame, not a C frame',
-        (Driver.Host.Stops[0].Kind = 'Lua') or (Driver.Host.Stops[0].Kind = 'main'));
+        (Driver.Host.Stops[1].Kind = 'Lua') or (Driver.Host.Stops[1].Kind = 'main'));
     end;
   finally
     Driver.Free;
@@ -270,8 +273,11 @@ begin
   try
     Driver.Execute('local a = 1' + #10 + 'local b = 2' + #10 + 'return a + b',
       Error);
-    Check('script completed with no stops',
-      (Error = '') and (Driver.Host.StopCount = 0));
+    { The initial pause always fires the handler so the editor can send its
+      init commands, so a breakpoint-free script still has exactly that one
+      stop - and it is not a breakpoint stop. }
+    Check('script completed with only the initial pause',
+      (Error = '') and (Driver.Host.StopCount = 1));
   finally
     Driver.Free;
   end;
@@ -286,6 +292,7 @@ begin
   Driver := TDriver.Create;
   try
     Driver.Hook.AddBreakpoint(ChunkName, 1);
+    { initial pause stops at line 1, then step_into lands on line 2. }
     Driver.Host.Expect(1, ppStepInto);
     Driver.Host.Expect(2, ppRun);
     Driver.Execute(
@@ -314,8 +321,10 @@ begin
   Writeln('step: step_over skips a Lua callee');
   Driver := TDriver.Create;
   try
-    { the call is on line 4; stepping over it must not stop in the callee }
+    { the call is on line 4; stepping over it must not stop in the callee.
+      With a breakpoint armed the initial pause is a real stop at line 1. }
     Driver.Hook.AddBreakpoint(ChunkName, 4);
+    Driver.Host.Expect(1, ppRun);
     Driver.Host.Expect(4, ppStepOver);
     Driver.Host.Expect(5, ppRun);
     Driver.Execute(
@@ -330,7 +339,7 @@ begin
         SawCallee := True;
     Check('no stop inside the callee body', not SawCallee);
     Check('stepped over to the line after the call',
-      (Driver.Host.StopCount >= 2) and (Driver.Host.Stops[1].Line = 5));
+      (Driver.Host.StopCount >= 3) and (Driver.Host.Stops[2].Line = 5));
     Check('script completed after stepping over', Error = '');
   finally
     Driver.Free;
@@ -345,7 +354,10 @@ begin
   Writeln('step: step_out returns to the caller');
   Driver := TDriver.Create;
   try
+    { With a breakpoint armed the initial pause is a real stop at line 1, then
+      step_into into the callee (line 2), then step_out back to the caller. }
     Driver.Hook.AddBreakpoint(ChunkName, 2);
+    Driver.Host.Expect(1, ppStepInto);
     Driver.Host.Expect(2, ppStepOut);
     Driver.Host.Expect(4, ppRun);
     Driver.Execute(
@@ -355,11 +367,11 @@ begin
       'local x = helper()' + #10 +
       'return x', Error);
     Check('script completed after stepping out', Error = '');
-    if Driver.Host.StopCount >= 2 then
+    if Driver.Host.StopCount >= 3 then
     begin
-      Check('stopped inside the callee first', Driver.Host.Stops[0].Line = 2);
-      Writeln('       step_out landed on line ', Driver.Host.Stops[1].Line);
-      Check('stepped out to the caller line', Driver.Host.Stops[1].Line = 5);
+      Check('stopped inside the callee first', Driver.Host.Stops[1].Line = 2);
+      Writeln('       step_out landed on line ', Driver.Host.Stops[2].Line);
+      Check('stepped out to the caller line', Driver.Host.Stops[2].Line = 5);
     end;
   finally
     Driver.Free;

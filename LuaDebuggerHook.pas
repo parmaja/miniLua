@@ -115,10 +115,22 @@ type
     FStepDepth: Integer;
     FStepLine: Integer;
     FTerminated: Boolean;
-    FPauseHandler: ILuaDbgpPauseHandler;
+    { Borrowed handler pointer, NOT an interface reference: the host owns the
+      handler and keeps its single owning reference, so the hook never adds or
+      drops a ref. Install/Detach only save/restore the pointer. }
+    FPauseHandler: Pointer;
     FContext: Pointer;
     FCurrentFrame: lua_Debug; { lua_Debug of the current stop, for vars/eval }
     FHasFrame: Boolean;
+    { Real script path the host is debugging. ar.source is the chunk name
+      ('@tyro_script'), never a path, so breakpoint filenames are matched
+      against this instead. }
+    FSourceFileName: string;
+    { True until the first stop has been served, so the host can read the
+      editor's initial breakpoint_set/run before the script advances. }
+    FInitialPause: Boolean;
+    { True while the initial pause's handler is being served (see InInitialPause). }
+    FInInitialPause: Boolean;
     function MatchesBreakpoint(const ASource: string; ALine: Integer): Boolean;
     procedure Install;
     procedure Restore;
@@ -135,11 +147,26 @@ type
     { Attach/detach the dispatcher. The Lua state must already be created;
       nothing here touches the state's libraries or lifecycle. }
     property State: Plua_State read FState;
-    { Host-supplied pause handler; see ILuaDbgpPauseHandler. }
-    property PauseHandler: ILuaDbgpPauseHandler read FPauseHandler
-      write FPauseHandler;
+    { Host-supplied pause handler; see ILuaDbgpPauseHandler. Borrowed: the hook
+      does not own or reference-count it. }
+    function GetPauseHandler: ILuaDbgpPauseHandler;
+    procedure SetPauseHandler(const V: ILuaDbgpPauseHandler);
+    property PauseHandler: ILuaDbgpPauseHandler read GetPauseHandler
+      write SetPauseHandler;
+
     { Passed back to PauseHandler so a host can reach its own state. }
     property Context: Pointer read FContext write FContext;
+    { Real script path; breakpoint filenames are matched against it. }
+    property SourceFileName: string read FSourceFileName write FSourceFileName;
+    { True until the first line has been served (the hook's initial pause). The
+      host reads this before firing its pause handler so the initial pause -
+      which only lets the editor send its init commands - is not announced as a
+      stop. Once the script advances, every stop is a real one. }
+    property InitialPause: Boolean read FInitialPause;
+    { True while the initial pause's pause handler is being served. Unlike
+      InitialPause (consumed before the handler runs), this stays True for the
+      whole initial stop, so the host can skip the <stop> notification there. }
+    property InInitialPause: Boolean read FInInitialPause;
     property Terminated: Boolean read FTerminated;
     property Installed: Boolean read FInstalled;
 
@@ -244,6 +271,35 @@ begin
     Result := 'file:///' + DbgpUriEncode(StringReplace(ASource, '\', '/', [rfReplaceAll]));
 end;
 
+function DbgpNormFile(const S: string): string;
+begin
+  Result := LowerCase(StringReplace(S, '\', '/', [rfReplaceAll]));
+end;
+
+function DbgpFileMatches(const A, B: string): Boolean;
+{ True when two path fragments refer to the same file: exact after
+  normalisation, or one is a path-suffix of the other. The editor may send a
+  relative path (or a file URI) while the host holds an absolute one. }
+var
+  Na, Nb: string;
+begin
+  Result := False;
+  if (A = '') or (B = '') then
+    Exit;
+  Na := DbgpNormFile(A);
+  Nb := DbgpNormFile(B);
+  if Na = Nb then
+    Exit(True);
+  if (Length(Na) < Length(Nb)) and
+    (Copy(Nb, Length(Nb) - Length(Na) + 1, Length(Na)) = Na) and
+    (Nb[Length(Nb) - Length(Na)] = '/') then
+    Exit(True);
+  if (Length(Nb) < Length(Na)) and
+    (Copy(Na, Length(Na) - Length(Nb) + 1, Length(Nb)) = Nb) and
+    (Na[Length(Na) - Length(Nb)] = '/') then
+    Exit(True);
+end;
+
 { ------------------------------------------------------------- context i/o --- }
 
 type
@@ -328,6 +384,7 @@ var
   Info: lua_Debug;
   Loc: TLuaDbgpLocation;
   Verdict: TLuaDbgpPauseVerdict;
+  IsInitial: Boolean;
 begin
   { The hook frame only guarantees event + currentline; resolve what/source/
     name through lua_getinfo so breakpoint matching and the stack have real
@@ -346,9 +403,19 @@ begin
   FCurrentFrame := Info;
   FHasFrame := True;
 
+  IsInitial := False;
   case FStepKind of
     slkNone:
-      if not MatchesBreakpoint(Loc.Source, Loc.Line) then
+      if FInitialPause then
+      begin
+        { First stop: serve the editor's init commands (feature_set,
+          breakpoint_set, run) before the script advances. This always fires
+          the handler so the editor can arm breakpoints; the host skips the
+          <stop> notification here (InInitialPause). }
+        FInitialPause := False;
+        IsInitial := True;
+      end
+      else if not MatchesBreakpoint(Loc.Source, Loc.Line) then
         Exit;
     slkInto:
       ; { any next Lua line }
@@ -363,10 +430,11 @@ begin
   end;
 
   FTerminated := False;
+  FInInitialPause := IsInitial;
   repeat
     Verdict := ppResume;
-    if Assigned(FPauseHandler) then
-      FPauseHandler.Pause(FContext, Loc, Verdict)
+    if FPauseHandler <> nil then
+      ILuaDbgpPauseHandler(FPauseHandler).Pause(FContext, Loc, Verdict)
     else
       Verdict := ppRun;
     case Verdict of
@@ -399,11 +467,16 @@ begin
         end;
       ppDetach:
         begin
+          { Detach means the editor is leaving: let the script run on to
+            completion instead of aborting it with an error. Aborting would make
+            the host report a failed run (ssFailed) for a clean detach. The
+            session is torn down by the host's AfterRun -> DebuggerStop once the
+            chunk returns, so no step is armed and no error is raised here. }
           FStepKind := slkNone;
-          RaiseTerminated('Debugger: detached');
         end;
     end;
   until Verdict <> ppResume;
+  FInInitialPause := False;
 
   FHasFrame := False; { the stop is over; the frame is no longer valid }
 
@@ -435,7 +508,8 @@ begin
     Exit;
   for I := 0 to High(FBreakpoints) do
     if FBreakpoints[I].Enabled and (FBreakpoints[I].Line = ALine) and
-      SameText(FBreakpoints[I].FileName, ASource) then
+      (DbgpFileMatches(FBreakpoints[I].FileName, ASource) or
+       DbgpFileMatches(FBreakpoints[I].FileName, FSourceFileName)) then
       Exit(True);
 end;
 
@@ -536,6 +610,16 @@ end;
 
 { ------------------------------------------------------------- lifecycle --- }
 
+function TLuaDbgpHook.GetPauseHandler: ILuaDbgpPauseHandler;
+begin
+  Result := ILuaDbgpPauseHandler(FPauseHandler);
+end;
+
+procedure TLuaDbgpHook.SetPauseHandler(const V: ILuaDbgpPauseHandler);
+begin
+  FPauseHandler := Pointer(V);
+end;
+
 constructor TLuaDbgpHook.Create(ALuaState: Plua_State);
 begin
   inherited Create;
@@ -547,7 +631,10 @@ begin
   FStepLine := -1;
   FTerminated := False;
   FContext := nil;
+  FPauseHandler := nil;
   FHasFrame := False;
+  FSourceFileName := '';
+  FInitialPause := True;
 end;
 
 destructor TLuaDbgpHook.Destroy;
@@ -595,6 +682,9 @@ end;
 procedure TLuaDbgpHook.Detach;
 begin
   Restore;
+  { Drop the borrowed handler pointer. The hook never held an interface ref, so
+    this does not touch the host's refcount. }
+  FPauseHandler := nil;
 end;
 
 end.

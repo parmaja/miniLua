@@ -82,6 +82,10 @@ var
   Frame: lua_Debug;
 begin
   AVerdict := ppRun;
+  { With a breakpoint armed the hook's initial pause is a real stop at the
+    first line, before the locals exist; skip it and run the vars commands at
+    the breakpoint stop (line 3), where a and b are live. }
+  if ALocation.Line <> 3 then Exit;
   if FDone then Exit;
   FDone := True;
   L := FHook.State;

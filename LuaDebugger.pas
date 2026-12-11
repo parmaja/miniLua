@@ -105,25 +105,10 @@ type
     function ReadChunk(out AChunk: string): Boolean;
     procedure WriteChunk(const AText: string);
     procedure WriteMessage(const AXml: string);
-    procedure SendResponse(const ACommandName, ATransactionId: string;
-      const AStatus, AExtraAttrs, AInner: string);
-    procedure SendComplete(const ACommandName, ATransactionId: string);
-    function ReadCommand(out ACommand: TLuaDbgpCommand): Boolean;
     procedure FreeCommand(var ACommand: TLuaDbgpCommand);
     function FindBreakpoint(AId: Integer): Integer;
     function BuildStackXml(const AFile, AFilename: string; ALevel, AFrameno: Integer;
       AWhere: string): string;
-    { handlers }
-    procedure HandleFeatureGet(const ACmd: TLuaDbgpCommand);
-    procedure HandleFeatureSet(const ACmd: TLuaDbgpCommand);
-    procedure HandleBreakpointSet(const ACmd: TLuaDbgpCommand);
-    procedure HandleBreakpointGet(const ACmd: TLuaDbgpCommand);
-    procedure HandleBreakpointRemove(const ACmd: TLuaDbgpCommand);
-    procedure HandleRun(const ACmd: TLuaDbgpCommand);
-    procedure HandleStep(const ACmd: TLuaDbgpCommand; AKind: TLuaDbgpStepKind);
-    procedure HandleStop(const ACmd: TLuaDbgpCommand);
-    procedure HandleDetach(const ACmd: TLuaDbgpCommand);
-    procedure HandleUnknown(const ACmd: TLuaDbgpCommand);
   public
     constructor Create(ATransport: ILuaDbgpTransport);
     destructor Destroy; override;
@@ -139,6 +124,34 @@ type
     property State: TLuaDbgpState read FState;
     property StepKind: TLuaDbgpStepKind read FStepKind;
     property OnCommand: TLuaDbgpNotifyEvent read FOnCommand write FOnCommand;
+    { Feature knobs the host reads back when building its var limits. }
+    property MaxDepth: Integer read FMaxDepth;
+    property MaxChildren: Integer read FMaxChildren;
+    property MaxData: Integer read FMaxData;
+    property ShowHidden: Boolean read FShowHidden;
+    { Command readers/senders the host pause handler reuses. }
+    function ReadCommand(out ACommand: TLuaDbgpCommand): Boolean;
+    procedure SendResponse(const ACommandName, ATransactionId: string;
+      const AStatus, AExtraAttrs, AInner: string);
+    procedure SendComplete(const ACommandName, ATransactionId: string);
+    { Announces a stop to the editor (a notification, not a response). The hook
+      calls the host's pause handler on every stop; the host sends this once so
+      the editor learns execution halted and can issue stack_get/step/etc. }
+    procedure SendStop(const AReason: string; AFilename: string;
+      ALine: Integer);
+    { Answers a breakpoint_set with the id the host assigned. }
+    procedure SendBreakpointId(const ACmd: TLuaDbgpCommand; AId: Integer);
+    { Handlers the host pause handler drives for the commands it owns. }
+    procedure HandleFeatureGet(const ACmd: TLuaDbgpCommand);
+    procedure HandleFeatureSet(const ACmd: TLuaDbgpCommand);
+    procedure HandleBreakpointSet(const ACmd: TLuaDbgpCommand);
+    procedure HandleBreakpointGet(const ACmd: TLuaDbgpCommand);
+    procedure HandleBreakpointRemove(const ACmd: TLuaDbgpCommand);
+    procedure HandleRun(const ACmd: TLuaDbgpCommand);
+    procedure HandleStep(const ACmd: TLuaDbgpCommand; AKind: TLuaDbgpStepKind);
+    procedure HandleStop(const ACmd: TLuaDbgpCommand);
+    procedure HandleDetach(const ACmd: TLuaDbgpCommand);
+    procedure HandleUnknown(const ACmd: TLuaDbgpCommand);
     function BreakpointCount: Integer;
   end;
 
@@ -350,8 +363,14 @@ begin
     if (FTransport = nil) or (not FTransport.IsConnected) then Exit(False);
     Got := FTransport.Read(Buf, SizeOf(Buf));
     if Got <= 0 then Exit(False);
+    { Append the Got bytes read into Buf to the receive buffer. FRecvBuf is a
+      managed string, so its character data starts at PAnsiChar(FRecvBuf)
+      (= FRecvBuf[1]); NativeUInt(FRecvBuf) would point at the string header,
+      not the data. SetLength first, then Move into the tail. }
     SetLength(FRecvBuf, Length(FRecvBuf) + Got);
-    Move(Buf, PByte(NativeUInt(FRecvBuf) + Length(FRecvBuf) - Got)^, Got);
+    { PAnsiChar(FRecvBuf) points at FRecvBuf[1], so the 0-based pointer offset
+      for the 1-based index Length-Got+1 is Length-Got. }
+    Move(Buf, PAnsiChar(FRecvBuf)[Length(FRecvBuf) - Got], Got);
   end;
 end;
 
@@ -395,6 +414,29 @@ begin
   SendResponse(ACommandName, ATransactionId, '', '', '');
 end;
 
+procedure TLuaDebugger.SendBreakpointId(const ACmd: TLuaDbgpCommand; AId: Integer);
+begin
+  SendResponse(ACmd.Name, IntToStr(ACmd.TransactionId), '',
+    'id="' + IntToStr(AId) + '"', '');
+end;
+
+procedure TLuaDebugger.SendStop(const AReason: string; AFilename: string;
+  ALine: Integer);
+{ DBGp stop notification: same two-chunk framing as a response, root <stop>.
+  The editor reads it as a notification (no transaction_id) and then drives the
+  stopped script with stack_get / step / run / detach. }
+var
+  S: string;
+begin
+  S := '<stop xmlns="' + DBGpNamespace + '" reason="' + LuaDbgpXmlEscape(AReason) + '"';
+  if AFilename <> '' then
+    S := S + ' filename="' + LuaDbgpXmlEscape(AFilename) + '"';
+  if ALine > 0 then
+    S := S + ' lineno="' + IntToStr(ALine) + '"';
+  S := S + '/>';
+  WriteMessage(S);
+end;
+
 { ---- command reading / parsing ---- }
 
 function TLuaDebugger.ReadCommand(out ACommand: TLuaDbgpCommand): Boolean;
@@ -410,9 +452,11 @@ begin
   Result := False;
   ACommand := TLuaDbgpCommand.Create;
   try
-    if not ReadChunk(Msg) then Exit(False);
+    if not ReadChunk(Msg) then
+      Exit(False);
     Msg := Trim(Msg);
-    if Msg = '' then Exit(False);
+    if Msg = '' then
+      Exit(False);
 
     { find the " -- " data separator outside double quotes }
     Sep := -1;
