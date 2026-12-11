@@ -160,6 +160,10 @@ type
 function LuaDbgpUriEncode(const S: string; const AKeep: TSysCharSet =
   ['A'..'Z','a'..'z','0'..'9','-','_','.','~','/',':','@','$',',',';','=','+','&','?']): string;
 function LuaDbgpUriDecode(const S: string): string;
+{ Convert a file URI (file:///...) to a local path: drop the scheme and
+  percent-decode. Editors send breakpoint -f as such a URI (miniEdit
+  FileNameToURI). A string that is not a file URI is returned unchanged. }
+function LuaDbgpUriToPath(const URI: string): string;
 function LuaDbgpXmlEscape(const S: string): string;
 
 implementation
@@ -258,6 +262,18 @@ begin
       Inc(I);
     end;
   end;
+end;
+
+function LuaDbgpUriToPath(const URI: string): string;
+begin
+  if Copy(URI, 1, 8) = 'file:///' then
+    Result := LuaDbgpUriDecode(Copy(URI, 9, MaxInt))
+  else if Copy(URI, 1, 7) = 'file://' then
+    Result := LuaDbgpUriDecode(Copy(URI, 8, MaxInt))
+  else if Copy(URI, 1, 5) = 'file:' then
+    Result := LuaDbgpUriDecode(Copy(URI, 6, MaxInt))
+  else
+    Result := URI;
 end;
 
 function LuaDbgpXmlEscape(const S: string): string;

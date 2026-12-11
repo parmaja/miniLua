@@ -82,6 +82,24 @@ function LuaDbgpPropertySet(L: Plua_State; const AFrame: lua_Debug;
 function LuaDbgpEval(L: Plua_State; const AExpr: string;
   ALimits: TLuaDbgpVarLimits): string;
 
+{ Plain-string value rendering (no XML), for hosts whose editor reads a watch
+  value as the response root's own text rather than <contents> children.
+  Returns the value as text and reports its DBGp type name via ATypeName. }
+function LuaDbgpValueString(L: Plua_State; AIdx: Integer;
+  ALimits: TLuaDbgpVarLimits; out ATypeName: string): string;
+
+{ Look AName up in the frame (local, then upvalue, then global) and render its
+  value with LuaDbgpValueString. Returns False when the name is not found. }
+function LuaDbgpLookupValue(L: Plua_State; const AFrame: lua_Debug;
+  const AName: string; ALimits: TLuaDbgpVarLimits;
+  out AValue: string; out ATypeName: string): Boolean;
+
+{ Compile + run AExpr (a leading "echo " is stripped, as miniEdit sends it) and
+  render the result with LuaDbgpValueString. Returns False on a compile/run error. }
+function LuaDbgpEvalValue(L: Plua_State; const AExpr: string;
+  ALimits: TLuaDbgpVarLimits;
+  out AValue: string; out ATypeName: string): Boolean;
+
 implementation
 
 { ---------------------------------------------------------------- base64 --- }
@@ -539,6 +557,153 @@ begin
   end;
   Result := LuaDbgpValueXml(L, lua_gettop(L), '', 'expr', 'expr', ALimits, 0);
   lua_pop(L, 1);
+end;
+
+{ ---- plain-string rendering (watch / eval value text) ------------------- }
+
+{ A table as a bounded, shallow "key=value" list. Shallow on purpose: nested
+  tables/functions render as their type name, so a self-referential table cannot
+  loop. Bounded by MaxChildren so a huge table cannot blow up the response. }
+function LuaDbgpTableString(L: Plua_State; AIdx: Integer;
+  ALimits: TLuaDbgpVarLimits): string;
+var
+  TabIdx, N, BaseTop, MaxN: Integer;
+  ChildName: string;
+  VT: Integer;
+  P: PUTF8Char;
+  Len: size_t;
+begin
+  if AIdx < 0 then
+    TabIdx := lua_gettop(L) + AIdx + 1
+  else
+    TabIdx := AIdx;
+  BaseTop := lua_gettop(L);
+  MaxN := ALimits.MaxChildren;
+  if (MaxN <= 0) or (MaxN > 32) then
+    MaxN := 32;
+  Result := '{';
+  N := 0;
+  lua_pushnil(L);
+  while (N < MaxN) and (lua_next(L, TabIdx) <> 0) do
+  begin
+    if N > 0 then
+      Result := Result + ', ';
+    ChildName := LuaDbgpChildName(L, -2);
+    if ChildName = '' then
+      ChildName := '?';
+    Result := Result + '[' + ChildName + ']=';
+    VT := lua_type(L, -1);
+    case VT of
+      LUA_TNIL:
+        Result := Result + 'nil';
+      LUA_TBOOLEAN:
+        if lua_toboolean(L, -1) then
+          Result := Result + 'true'
+        else
+          Result := Result + 'false';
+      LUA_TNUMBER, LUA_TSTRING:
+        begin
+          P := lua_tolstring(L, -1, @Len);
+          if P = nil then
+            Result := Result + '?'
+          else
+            Result := Result + string(P);
+        end;
+      LUA_TTABLE:
+        Result := Result + 'table';
+      LUA_TFUNCTION:
+        Result := Result + 'function';
+    else
+      Result := Result + 'userdata';
+    end;
+    Inc(N);
+    lua_settop(L, -2); { pop value, keep key for the next lua_next }
+  end;
+  if lua_gettop(L) > BaseTop then
+    lua_pop(L, lua_gettop(L) - BaseTop);
+  Result := Result + '}';
+end;
+
+function LuaDbgpValueString(L: Plua_State; AIdx: Integer;
+  ALimits: TLuaDbgpVarLimits; out ATypeName: string): string;
+var
+  T: Integer;
+  P: PUTF8Char;
+  Len: size_t;
+begin
+  T := lua_type(L, AIdx);
+  ATypeName := LuaDbgpTypeName(T);
+  if T = LUA_TNUMBER then
+    ATypeName := LuaDbgpNumberTypeName(L, AIdx);
+  case T of
+    LUA_TNIL:
+      Result := '';
+    LUA_TBOOLEAN:
+      if lua_toboolean(L, AIdx) then
+        Result := 'true'
+      else
+        Result := 'false';
+    LUA_TNUMBER, LUA_TSTRING:
+      begin
+        P := lua_tolstring(L, AIdx, @Len);
+        if P = nil then
+          Result := ''
+        else
+          Result := string(P);
+      end;
+    LUA_TTABLE:
+      Result := LuaDbgpTableString(L, AIdx, ALimits);
+    LUA_TFUNCTION:
+      Result := 'function';
+  else
+    Result := 'pointer';
+  end;
+  if (ALimits.MaxData > 0) and (Length(Result) > ALimits.MaxData) then
+    SetLength(Result, ALimits.MaxData);
+end;
+
+function LuaDbgpLookupValue(L: Plua_State; const AFrame: lua_Debug;
+  const AName: string; ALimits: TLuaDbgpVarLimits;
+  out AValue: string; out ATypeName: string): Boolean;
+var
+  Ctx: string;
+  Idx: Integer;
+begin
+  AValue := '';
+  ATypeName := '';
+  Idx := LuaDbgpLookup(L, AFrame, AName, Ctx);
+  if Idx = 0 then
+    Exit(False);
+  AValue := LuaDbgpValueString(L, Idx, ALimits, ATypeName);
+  lua_pop(L, 1);
+  Exit(True);
+end;
+
+function LuaDbgpEvalValue(L: Plua_State; const AExpr: string;
+  ALimits: TLuaDbgpVarLimits;
+  out AValue: string; out ATypeName: string): Boolean;
+var
+  Expr: string;
+  Status: Integer;
+begin
+  AValue := '';
+  ATypeName := '';
+  Expr := AExpr;
+  { miniEdit sends "eval -- echo <expr>"; strip the leading "echo ". }
+  if Copy(Expr, 1, 5) = 'echo ' then
+    Expr := Copy(Expr, 6, MaxInt);
+  Status := luaL_loadstring(L, PUTF8Char(UTF8String('return (' + Expr + ')')));
+  if Status <> LUA_OK then
+    Exit(False);
+  Status := lua_pcall(L, 0, 1, 0);
+  if Status <> LUA_OK then
+  begin
+    lua_pop(L, 1);
+    Exit(False);
+  end;
+  AValue := LuaDbgpValueString(L, lua_gettop(L), ALimits, ATypeName);
+  lua_pop(L, 1);
+  Exit(True);
 end;
 
 end.

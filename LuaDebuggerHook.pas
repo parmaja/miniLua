@@ -229,12 +229,14 @@ var
   B: Byte;
 begin
   { Same rules as the (Lua-free) client: keep unreserved characters, escape
-    everything else as %XX, and treat the script as UTF-8. }
+    everything else as %XX, and treat the script as UTF-8. '/' ($2F) and ':'
+    ($3A) are kept literal so a Windows path yields a clean file:/// URI
+    (file:///D:/dir/file.lua) that the editor's URIToFileName round-trips. }
   Result := '';
   for I := 1 to Length(S) do
   begin
     B := Byte(S[I]);
-    if (B in [$30..$39, $41..$5A, $61..$7A, $2D, $2E, $5F, $7E]) then
+    if (B in [$30..$39, $41..$5A, $61..$7A, $2D, $2E, $5F, $7E, $2F, $3A]) then
       Result := Result + Chr(B)
     else
       Result := Result + '%' + Hex[(B shr 4) + 1] + Hex[(B and $0F) + 1];
@@ -588,7 +590,7 @@ var
   Frames: array of TLuaDbgpStackFrame;
   Count: Integer;
   I: Integer;
-  Uri: string;
+  Src, Uri: string;
 begin
   SetLength(Frames, 16);
   Count := GetStack(Frames);
@@ -597,11 +599,18 @@ begin
   Result := '';
   for I := 0 to Count - 1 do
   begin
-    Uri := LuaDbgpUri(Frames[I].Location.Source);
+    { The chunk name is '@tyro_script', not a path the editor can open, so point
+      the frame at the real script file the host is debugging (miniEdit reads
+      the stack 'filename' and maps it back to an open editor tab). A frame that
+      does carry a real file source (e.g. a required module) keeps its own. }
+    Src := Frames[I].Location.Source;
+    if (Src = '') or (Src[1] = '@') then
+      Src := FSourceFileName;
+    Uri := LuaDbgpUri(Src);
     Result := Result + '<stack level="' + IntToStr(Frames[I].Level) +
       '" type="' + Frames[I].Where + '"';
     if Uri <> '' then
-      Result := Result + ' filename="' + LuaDbgpXmlEscape(Frames[I].Location.Source) +
+      Result := Result + ' filename="' + LuaDbgpXmlEscape(Uri) +
         '" fileuri="' + LuaDbgpXmlEscape(Uri) + '"';
     Result := Result + ' lineno="' + IntToStr(Frames[I].Location.Line) +
       '" function="' + LuaDbgpXmlEscape(Frames[I].Location.FuncName) + '"/>';
