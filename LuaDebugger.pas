@@ -139,6 +139,12 @@ type
       the editor learns execution halted and can issue stack_get/step/etc. }
     procedure SendStop(const AReason: string; AFilename: string;
       ALine: Integer);
+    { Sends an unsolicited DBGp <message> packet (xdebug's log channel) so the
+      editor can show debug output in its message list. The host calls this from
+      a running script (e.g. tyro's debug.log). It is a notification, not a
+      response: it carries no transaction_id and does not resume the script.
+      No-op when not connected. }
+    procedure SendMessage(const AText: string);
     { Answers a breakpoint_set with the id the host assigned. }
     procedure SendBreakpointId(const ACmd: TLuaDbgpCommand; AId: Integer);
     { Handlers the host pause handler drives for the commands it owns. }
@@ -404,6 +410,17 @@ begin
     chunk 1 = non-empty gate (XML declaration), chunk 2 = the element. }
   WriteChunk('<?xml version="1.0" encoding="iso-8859-1"?>');
   WriteChunk(AXml);
+end;
+
+procedure TLuaDebugger.SendMessage(const AText: string);
+begin
+  { Unsolicited <message> packet (xdebug log channel). Same two-chunk framing as
+    every other packet, so the editor's ReadRespond consumes it like a response
+    but dispatches on the <message> root instead of <response>. }
+  if (FTransport = nil) or (not FTransport.IsConnected) then
+    Exit;
+  WriteMessage('<message xmlns="' + DBGpNamespace + '">' +
+    LuaDbgpXmlEscape(AText) + '</message>');
 end;
 
 procedure TLuaDebugger.SendResponse(const ACommandName, ATransactionId: string;
