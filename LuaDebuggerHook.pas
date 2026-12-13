@@ -140,7 +140,7 @@ type
     procedure HandleCall;
     procedure HandleReturn;
     procedure HandleLine(L: Plua_State; ar: lua_Debug);
-    procedure HandleCount;
+    procedure HandleCount(L: Plua_State; ar: Plua_Debug);
     { Current position, filled from the lua_Debug the hook was given. }
     procedure GetLocation(const ar: lua_Debug; out ALocation: TLuaDbgpLocation);
   public
@@ -355,7 +355,7 @@ begin
     LUA_HOOKLINE:
       HandleLine(L, ar^);
     LUA_HOOKCOUNT:
-      HandleCount;
+      HandleCount(L, ar);
   end;
 end;
 
@@ -486,11 +486,17 @@ begin
     Exit; { a step is armed: the next matching line stops again }
 end;
 
-procedure TLuaDbgpHook.HandleCount;
+procedure TLuaDbgpHook.HandleCount(L: Plua_State; ar: Plua_Debug);
 begin
   { Stands in for the termination hook while the debugger owns the slot. }
   if FTerminated then
     RaiseTerminated('Terminated by user!');
+  { Preserve the engine's own termination check (TLua.SetTerminated) that the
+    base hook performed before the debugger took the slot. Without this the
+    status write is invisible while attached, so an --exit during a debugged run
+    would never abort the script and StopScriptThread would spin forever. }
+  if Assigned(FOldHook) then
+    FOldHook(L, ar);
 end;
 
 procedure TLuaDbgpHook.RaiseTerminated(const AMessage: string);
