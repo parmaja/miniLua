@@ -1,2 +1,2 @@
-erase /f /s /q *.dcu *.~* *.ddp *.rsm *.map *.tmp *.o *.ppu *.tmp *.bak
+erase /f /s /q *.dcu *.~* *.ddp *.rsm *.map *.tmp *.o *.ppu *.tmp *.bak *.a
 pause

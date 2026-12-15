@@ -1,4 +1,4 @@
-unit LuaClasses;
+﻿unit LuaClasses;
 {**
  *  This file is part of the "Tyro"
  *

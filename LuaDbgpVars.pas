@@ -27,7 +27,9 @@ unit LuaDbgpVars;
   by any Lua host, exactly like LuaDebugger.pas and LuaDebuggerHook.pas.
 }
 
-{$mode objfpc}{$H+}
+{$ifdef FPC}
+{$mode Delphi}{$H+}
+{$endif}
 
 interface
 

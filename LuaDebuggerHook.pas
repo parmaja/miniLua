@@ -45,7 +45,9 @@ unit LuaDebuggerHook;
       plain call so depth stays consistent.
 }
 
-{$mode objfpc}{$H+}
+{$ifdef FPC}
+{$mode Delphi}{$H+}
+{$endif}
 
 interface
 
@@ -53,12 +55,13 @@ uses
   SysUtils, Classes, LuaAPI;
 
 const
+  { Same meaning as miniLua's termination interval (TLua.Init HookCount). }
+  LuaDbgpHookCount = 100;
+
+var
   { Registry slot holding the hook context. Address of this var is the key;
     the registry is per-state, so several Lua states can be debugged. }
   LuaDbgpContextKey: Pointer = nil;
-
-  { Same meaning as miniLua's termination interval (TLua.Init HookCount). }
-  LuaDbgpHookCount = 100;
 
 type
 

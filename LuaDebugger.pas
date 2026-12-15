@@ -29,7 +29,9 @@ unit LuaDebugger;
   Hand-built XML only: no fcl-xml / minilib dependency, so the unit stays lean.
 }
 
-{$mode objfpc}{$H+}
+{$ifdef FPC}
+{$mode Delphi}{$H+}
+{$endif}
 
 interface
 
@@ -207,7 +209,7 @@ begin
       else
       begin
         Hex := IntToHex(B, 2);
-        Result := Result + '%' + UpCase(Hex);
+        Result := Result + '%' + UpperCase(Hex);
       end;
       Inc(I);
     end
